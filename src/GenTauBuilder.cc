@@ -47,6 +47,7 @@ std::vector<GenTau> BuildGenTaus(const GenRecord &gen, bool acceptZ, int *nOther
         t.index = i;
         t.charge = gen.pdgId[i] > 0 ? -1 : +1;
         t.ancestorPdgId = gen.pdgId[anc];
+        t.ancestorIndex = anc;
         const int wAnc = FirstDifferentAncestor(gen, anc);
         if (fromZ)
             t.origin = TauOrigin::Z;
@@ -70,6 +71,10 @@ std::vector<GenTau> BuildGenTaus(const GenRecord &gen, bool acceptZ, int *nOther
             t.visible += p;
             if (a == 11 || a == 13) {
                 t.leptonic = true;
+                if (p.E() > t.lepton.E()) {
+                    t.lepton = p;
+                    t.leptonPdgId = gen.pdgId[j];
+                }
             } else if (IsChargedHadron(a)) {
                 ++t.nChargedHadrons;
                 if (p.E() > leadChargedE) {

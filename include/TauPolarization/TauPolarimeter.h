@@ -64,6 +64,15 @@ PolarimeterResult ComputePolarimeter(const TLorentzVector &tau, const TLorentzVe
 double OmegaEnergyDM1(double eTau, double mTau, double eRho, double eCharged, double mRho,
                       double mCharged, double mNeutral, int nPhi = 128);
 
+// Leptonic decays tau -> l nu nu: the decay density integrated over the two unobserved
+// neutrinos, with x = 2 E*_l / m_tau and theta the lepton angle to z in the tau rest frame
+// (massless lepton), is x^2 [(3 - 2x) + P cos(theta) (1 - 2x)], so
+//   omega_l = cos(theta) (1 - 2x) / (3 - 2x),   |omega_l| <= 1,
+// which is exact for reweighting any observable built from the lepton four-vector. The same
+// CP convention as the hadronic modes applies (tau+ -> l+ treated as tau- -> l-), so the value
+// measures P(tau-) for either charge. x is clipped to [0, 1]. Returns NaN for an invalid input.
+double OmegaLeptonic(const TLorentzVector &tau, const TLorentzVector &lepton);
+
 // w(P) = (1 + P omega) / (1 + pGen omega), uncapped (+inf if the denominator is not positive).
 double RawTemplateWeight(float omega, float pTarget, float pGen);
 // min(RawTemplateWeight, cap). a weight is capped iff raw > cap.

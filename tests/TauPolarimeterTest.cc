@@ -365,3 +365,88 @@ TEST(TauPolarimeter, ShapeFisherInformation) {
     }
     EXPECT_NEAR(ShapeFisherInformation(plus, minus, 0.), 1. / 3., 1e-4);
 }
+
+namespace {
+
+TLorentzVector ToyLepton(TRandom3 &rng, double p, const TVector3 &d, double eTau, double *xOut = nullptr, double *cOut = nullptr) {
+    double x = 0., c = 0.;
+    while (true) {
+        x = rng.Uniform(0., 1.);
+        c = rng.Uniform(-1., 1.);
+        const double f = x * x * ((3. - 2. * x) + p * c * (1. - 2. * x));
+        if (rng.Uniform(0., 4.) < f)              // max of f over the square is below 4
+            break;
+    }
+    const double e = 0.5 * x * kTauMass;
+    // direction at angle theta to d, random azimuth
+    TVector3 u = d.Orthogonal().Unit();
+    const TVector3 v = d.Cross(u).Unit();
+    const double s = std::sqrt(std::max(0., 1. - c * c)), phi = rng.Uniform(0., 2. * M_PI);
+    const TVector3 dir = c * d + s * (std::cos(phi) * u + std::sin(phi) * v);
+    TLorentzVector l(e * dir, e);
+    const double pTau = std::sqrt(eTau * eTau - kTauMass * kTauMass);
+    l.Boost((pTau / eTau) * d);
+    if (xOut)
+        *xOut = x;
+    if (cOut)
+        *cOut = c;
+    return l;
+}
+
+TLorentzVector ToyTau(const TVector3 &d, double eTau) {
+    TLorentzVector t;
+    t.SetVectM(std::sqrt(eTau * eTau - kTauMass * kTauMass) * d, kTauMass);
+    return t;
+}
+
+} // namespace
+
+TEST(TauPolarimeter, LeptonicOmegaExactAndBoostInvariant) {
+    TRandom3 rng(11);
+    for (int i = 0; i < 2000; ++i) {
+        const TVector3 d = RandomDirection(rng);
+        double x = 0., c = 0.;
+        const double eTau = rng.Uniform(5., 200.);
+        const TLorentzVector l = ToyLepton(rng, 0., d, eTau, &x, &c);
+        const double w = OmegaLeptonic(ToyTau(d, eTau), l);
+        ASSERT_TRUE(std::isfinite(w));
+        EXPECT_NEAR(w, c * (1. - 2. * x) / (3. - 2. * x), 1e-6);
+        EXPECT_LE(std::abs(w), 1.);
+    }
+}
+
+TEST(TauPolarimeter, LeptonicToyClosure) {
+    // <omega_l> = P (2/3) int x^2 (1 - 2x)^2 / (3 - 2x) dx (density normalized to 1)
+    double ia = 0.;
+    const int nx = 200000;
+    for (int k = 0; k < nx; ++k) {
+        const double x = (k + 0.5) / nx;
+        ia += x * x * (1. - 2. * x) * (1. - 2. * x) / (3. - 2. * x) / nx;
+    }
+    const double alpha = 2. / 3. * ia;
+    TRandom3 rng(12);
+    const int n = 200000, nb = 10;
+    const double eTau = 45.;
+    std::vector<double> hRew(nb, 0.), hPlus(nb, 0.);
+    double sumMinus = 0., sumPlus = 0., wsum = 0.;
+    for (int i = 0; i < n; ++i) {
+        const TVector3 d = RandomDirection(rng);
+        const TLorentzVector lm = ToyLepton(rng, -1., d, eTau);
+        const double wm = OmegaLeptonic(ToyTau(d, eTau), lm);
+        sumMinus += wm;
+        const double rw = RawTemplateWeight(static_cast<float>(wm), 1.f, -1.f);
+        const int bm = std::min(nb - 1, static_cast<int>(nb * lm.E() / eTau));
+        hRew[bm] += rw;
+        wsum += rw;
+        const TLorentzVector lp = ToyLepton(rng, +1., d, eTau);
+        sumPlus += OmegaLeptonic(ToyTau(d, eTau), lp);
+        hPlus[std::min(nb - 1, static_cast<int>(nb * lp.E() / eTau))] += 1.;
+    }
+    EXPECT_NEAR(sumMinus / n, -alpha, 0.004);
+    EXPECT_NEAR(sumPlus / n, +alpha, 0.004);
+    // P = -1 sample reweighted to P = +1 reproduces the lab energy spectrum of a P = +1 sample
+    for (int b = 0; b < nb; ++b) {
+        const double fr = hRew[b] / wsum, fp = hPlus[b] / n;
+        EXPECT_NEAR(fr, fp, 5. * std::sqrt(fp / n) + 2e-3) << "bin " << b;
+    }
+}

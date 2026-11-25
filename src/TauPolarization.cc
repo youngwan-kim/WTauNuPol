@@ -92,6 +92,8 @@ void TauPolarization::RegisterTasks() {
                  [] {}, [this] { BookMuTauCR(); }, [this] { RunMuTau(MuTauMode::CR); });
     RegisterTask("ZTauTau", TaskOptions{false, TaskSystematicPolicy::CentralOnly},
                  [] {}, [this] { BookZTauTau(); }, [this] { RunMuTau(MuTauMode::ZTT); });
+    RegisterTask("WTauDesign", TaskOptions{false, TaskSystematicPolicy::CentralOnly},
+                 [this] { ValidateWTauDesign(); }, [this] { BookWTauDesign(); }, [this] { RunWTauDesign(); });
 }
 
 void TauPolarization::executeEvent() {
@@ -196,10 +198,41 @@ void TauPolarization::BookGenStudy() {
         .Field("visM", genRow_.visM)
         .Field("visTauDR", genRow_.visTauDR)
         .Field("visTauRelDE", genRow_.visTauRelDE)
-        .Field("nuResidual", genRow_.nuResidual);
+        .Field("nuResidual", genRow_.nuResidual)
+        .Field("validLep", genRow_.validLep)
+        .Field("omegaLep", genRow_.omegaLep)
+        .Field("pairMass", genRow_.pairMass)
+        .Field("partnerDM", genRow_.partnerDM)
+        .Field("partnerValid", genRow_.partnerValid)
+        .Field("partnerOmega", genRow_.partnerOmega);
 }
 
 namespace {
+
+bool TemplateOmega(const GenTau &t, float &omega) {
+    if (t.leptonic) {
+        const double w = OmegaLeptonic(t.tau, t.lepton);
+        if (!std::isfinite(w))
+            return false;
+        omega = static_cast<float>(w);
+        return true;
+    }
+    const PolarimeterResult r = ComputePolarimeter(t.tau, t.charged, t.neutral, t.genDM);
+    if (!r.validE)
+        return false;
+    omega = r.omegaE;
+    return true;
+}
+
+// The other tau with the same (Z) ancestor, nullptr if none.
+const GenTau *Partner(const std::vector<GenTau> &taus, const GenTau &t) {
+    if (t.origin != TauOrigin::Z)
+        return nullptr;
+    for (const GenTau &o : taus)
+        if (o.index != t.index && o.ancestorIndex == t.ancestorIndex)
+            return &o;
+    return nullptr;
+}
 
 const char *DMName(int dm) {
     switch (dm) {
@@ -235,7 +268,8 @@ void TauPolarization::RunGenStudy() {
         rec.statusFlags.push_back(p.StatusFlags());
     }
     int nOther = 0;
-    const std::vector<GenTau> taus = BuildGenTausFromW(rec, &nOther);
+    // --userflags GenZ: also taus from Z bosons (DY -> tau tau samples), with their partner
+    const std::vector<GenTau> taus = BuildGenTaus(rec, HasFlag("GenZ"), &nOther);
     hists.Fill("NTausFromW", static_cast<float>(taus.size()), weight, 5, 0.f, 5.f);
     hists.Fill("NTausOtherOrigin", static_cast<float>(nOther), weight, 5, 0.f, 5.f);
     if (taus.empty())
@@ -286,10 +320,17 @@ void TauPolarization::RunGenStudy() {
             const TLorentzVector d = (t.tau - t.visible) - t.nu;
             row.nuResidual = std::sqrt(d.E() * d.E() + d.Vect().Mag2()) / t.tau.E();
         }
+        if (t.leptonic)
+            row.validLep = TemplateOmega(t, row.omegaLep);
+        if (const GenTau *o = Partner(taus, t)) {
+            row.pairMass = (t.tau + o->tau).M();
+            row.partnerDM = o->genDM;
+            row.partnerValid = TemplateOmega(*o, row.partnerOmega);
+        }
         genTaus_.Fill();
 
         // histograms  : {origin} x {charge} x {DM}.
-        const std::string dir = std::string(t.origin == TauOrigin::TopW ? "Top" : "W") + "/" +
+        const std::string dir = std::string(t.origin == TauOrigin::TopW ? "Top" : (t.origin == TauOrigin::Z ? "Z" : "W")) + "/" +
                                 (t.charge < 0 ? "TauMinus" : "TauPlus") + "/" + DMName(t.genDM) + "/";
         hists.Fill(dir + "X", r.x, weight, 50, 0.f, 1.f);
         if (t.genDM == kDMLeptonic)
@@ -394,7 +435,11 @@ void TauPolarization::BindRecoFields(RNTupleHandle &h) {
         .Field("genX", recoRow_.genX)
         .Field("genVisPt", recoRow_.genVisPt)
         .Field("genTauPt", recoRow_.genTauPt)
-        .Field("genMatchDR", recoRow_.genMatchDR);
+        .Field("genMatchDR", recoRow_.genMatchDR)
+        .Field("genPairMass", recoRow_.genPairMass)
+        .Field("genPartnerDM", recoRow_.genPartnerDM)
+        .Field("genPartnerValid", recoRow_.genPartnerValid)
+        .Field("genPartnerOmega", recoRow_.genPartnerOmega);
 }
 
 // Shared mu tau_h selection 
@@ -729,6 +774,11 @@ void TauPolarization::RunMuTau(MuTauMode mode) {
             row.genVisPt = best->visible.Pt();
             row.genTauPt = best->tau.Pt();
             row.genMatchDR = bestDR;
+            if (const GenTau *o = Partner(genTaus, *best)) {
+                row.genPairMass = (best->tau + o->tau).M();
+                row.genPartnerDM = o->genDM;
+                row.genPartnerValid = TemplateOmega(*o, row.genPartnerOmega);
+            }
         }
     }
     (ztt ? recoTausZ_ : (cr ? recoTausCR_ : recoTaus_)).Fill();
@@ -879,4 +929,207 @@ void TauPolarization::RunZMuMu() {
     row.lheHT = (!IsDATA && LHE_HT.valid()) ? static_cast<float>(LHE_HT) : -1.f;
     zMuMu_.Fill();
     hists.Fill("NJet", static_cast<float>(std::min(nJet, 6)), weight, 7, 0.f, 7.f);
+}
+
+// WTauDesign: W -> tau_h nu design study (Phase D), MC only
+//   one tau_h (DeepTau Medium vs jets, VVLoose vs e, Tight vs mu, DM 0/1/10/11, pT > 30 GeV in any
+//   energy-scale lane, |eta| < 2.3), no loose e / mu (pT > 10 GeV), noise filters and jet veto map,
+//   no trigger requirement: the candidate trigger decisions are stored per event.
+namespace {
+const char *kTrgTau180 = "HLT_LooseDeepTauPFTauHPS180_L2NN_eta2p1";
+const char *kTrgMETNoMu120 = "HLT_PFMETNoMu120_PFMHTNoMu120_IDTight";
+const char *kTrgMETNoMu120HT60 = "HLT_PFMETNoMu120_PFMHTNoMu120_IDTight_PFHT60";
+const char *kTrgMETNoMu140 = "HLT_PFMETNoMu140_PFMHTNoMu140_IDTight";
+const char *kTrgMET120 = "HLT_PFMET120_PFMHT120_IDTight";
+const char *kTrgMET120IsoTrk50 = "HLT_MET120_IsoTrk50";
+constexpr float kTauTrigMatchDR = 0.5f;
+// loose selection so that any POG single-tau trigger SF combination (vsJet, vsE, vsMu) can be chosen later
+const TauView::TauID kTauIDDesign{TauWP::VVLOOSE, TauWP::VVLOOSE, TauWPvsMu::VLOOSE, true, 0.2f, true};
+// WP combinations whose ID SFs are stored (vsJet, vsE, vsMu); only the field matching the name is used
+const TauView::TauID kSFIdMedVVLT{TauWP::MEDIUM, TauWP::VVLOOSE, TauWPvsMu::TIGHT, true, 0.2f, true};
+const TauView::TauID kSFIdTightTVL{TauWP::TIGHT, TauWP::TIGHT, TauWPvsMu::VLOOSE, true, 0.2f, true};
+const TauView::TauID kSFIdMedTVL{TauWP::MEDIUM, TauWP::TIGHT, TauWPvsMu::VLOOSE, true, 0.2f, true};
+} // namespace
+
+void TauPolarization::ValidateWTauDesign() {}
+
+void TauPolarization::BookWTauDesign() {
+    wTau_ = Output().Book("WTauEvents");
+    WTauRow &r = wRow_;
+    wTau_.Field("weight", r.weight)
+        .Field("tauPt", r.tauPt).Field("tauPtTesUp", r.tauPtTesUp).Field("tauPtTesDown", r.tauPtTesDown)
+        .Field("tauEta", r.tauEta).Field("tauPhi", r.tauPhi)
+        .Field("tauDM", r.tauDM).Field("tauDMUParT", r.tauDMUParT).Field("tauCharge", r.tauCharge)
+        .Field("tauVsETight", r.tauVsETight).Field("tauPassMedium", r.tauPassMedium).Field("leadTkRatio", r.leadTkRatio)
+        .Field("idVsJet", r.idVsJet).Field("idVsE", r.idVsE).Field("idVsMu", r.idVsMu)
+        .Field("sfVsJetM", r.sfVsJetM).Field("sfVsJetMeT", r.sfVsJetMeT).Field("sfVsJetT", r.sfVsJetT).Field("sfVsEVVL", r.sfVsEVVL)
+        .Field("sfVsET", r.sfVsET).Field("sfVsMuVL", r.sfVsMuVL).Field("sfVsMuT", r.sfVsMuT)
+        .Field("trgPNet130L", r.trgPNet130L).Field("trgPNet130M", r.trgPNet130M).Field("trgPNet130T", r.trgPNet130T)
+        .Field("tauTrigObjMatch", r.tauTrigObjMatch)
+        .Field("upsilon", r.upsilon).Field("upsilonTesUp", r.upsilonTesUp).Field("upsilonTesDown", r.upsilonTesDown)
+        .Field("nTau", r.nTau).Field("met", r.met).Field("metPhi", r.metPhi).Field("mT", r.mT)
+        .Field("nJet", r.nJet).Field("nBJet", r.nBJet).Field("jet1Pt", r.jet1Pt)
+        .Field("trgTau180", r.trgTau180).Field("trgTau180Match", r.trgTau180Match)
+        .Field("trgMETNoMu120", r.trgMETNoMu120).Field("trgMETNoMu120HT60", r.trgMETNoMu120HT60)
+        .Field("trgMETNoMu140", r.trgMETNoMu140).Field("trgMET120", r.trgMET120)
+        .Field("trgMET120IsoTrk50", r.trgMET120IsoTrk50)
+        .Field("genFlav", r.genFlav).Field("genDM", r.genDM).Field("genOrigin", r.genOrigin)
+        .Field("genCharge", r.genCharge).Field("genValidE", r.genValidE).Field("genOmegaE", r.genOmegaE)
+        .Field("genUpsilon", r.genUpsilon).Field("genVisPt", r.genVisPt).Field("genTauPt", r.genTauPt)
+        .Field("genWPt", r.genWPt);
+}
+
+void TauPolarization::RunWTauDesign() {
+    auto hists = Hists("WTauDesign");
+    const Event ev = GetEvent();
+    const float preWeight = IsDATA ? 1.f : MCweight() * myCorr->GetPUWeight(ev.nTrueInt());
+    hists.Fill("Events", 0.5f, preWeight, 1, 0.f, 1.f);
+    if (IsDATA && !myCorr->IsGoldenLumi(RunNumber, ev.lumi()))
+        return;
+    // the Tau stream is triggered: keep HPS180 or PNet130 events (also in MC with --userflags TrgTau180)
+    const bool tau180 = ev.PassTrigger(kTrgTau180);
+    // PNet130 paths are not in the framework's HLT_Path.json, so Event::PassTrigger returns false for them
+    // ("not found"); read the NanoAOD decision branches directly
+    const auto raw = [](const auto &br) { return br.valid() && static_cast<bool>(br); };
+    const bool pnetL = raw(HLT_SinglePNetTauhPFJet130_Loose_L2NN_eta2p3);
+    const bool pnetM = raw(HLT_SinglePNetTauhPFJet130_Medium_L2NN_eta2p3);
+    const bool pnetT = raw(HLT_SinglePNetTauhPFJet130_Tight_L2NN_eta2p3);
+    if ((IsDATA || HasFlag("TrgTau180")) && !(tau180 || pnetL || pnetM || pnetT))
+        return;
+    const JetViewCollection jets = GetAllJetViews();
+    if (!PassNoiseFilterCommon(jets, ev, Event::MET_Type::PUPPI) || !PassJetVetoMap(jets))
+        return;
+    const MuonViewCollection muons = GetAllMuonViews();
+    for (std::size_t i = 0; i < muons.size(); ++i)
+        if (muons[i].Pt() > kVetoLeptonPtMin && std::fabs(muons[i].Eta()) < kMuonEtaMax &&
+            muons[i].PassID(MuonView::MuonID::POG_LOOSE))
+            return;
+    const ElectronViewCollection electrons = GetAllElectronViews();
+    for (std::size_t i = 0; i < electrons.size(); ++i)
+        if (electrons[i].Pt() > kVetoLeptonPtMin && electrons[i].PassID(ElectronView::ElectronID::POG_LOOSE))
+            return;
+
+    const TauViewCollection taus = GetAllTauViews();
+    std::size_t tauIdx = taus.size();
+    int nTau = 0;
+    for (std::size_t i = 0; i < taus.size(); ++i) {
+        const auto t = taus[i];
+        if (std::max({t.Pt(), t.TesPtUp(), t.TesPtDown()}) < kTauPtMin || std::fabs(t.Eta()) > kTauEtaMax)
+            continue;
+        if (!t.PassID(kTauIDDesign))
+            continue;
+        ++nTau;
+        if (tauIdx == taus.size() || t.Pt() > taus[tauIdx].Pt())
+            tauIdx = i;
+    }
+    if (tauIdx == taus.size())
+        return;
+    const auto tau = taus[tauIdx];
+
+    WTauRow &row = wRow_;
+    row = WTauRow{};
+    const bool tauMedium = Tau_idDeepTau2018v2p5VSjet[tauIdx] >= 5;
+    row.weight = preWeight;
+    row.tauPassMedium = tauMedium;
+    row.idVsJet = Tau_idDeepTau2018v2p5VSjet[tauIdx];
+    row.idVsE = Tau_idDeepTau2018v2p5VSe[tauIdx];
+    row.idVsMu = Tau_idDeepTau2018v2p5VSmu[tauIdx];
+    if (!IsDATA) {          // ID SFs per WP, applied in the scripts for the chosen combination
+        row.sfVsJetM = myCorr->GetTauIDSF_vsJet(kSFIdMedVVLT, tau);
+        row.sfVsEVVL = myCorr->GetTauIDSF_vsE(kSFIdMedVVLT, tau);
+        row.sfVsMuT = myCorr->GetTauIDSF_vsMu(kSFIdMedVVLT, tau);
+        row.sfVsJetT = myCorr->GetTauIDSF_vsJet(kSFIdTightTVL, tau);
+        row.sfVsJetMeT = myCorr->GetTauIDSF_vsJet(kSFIdMedTVL, tau);
+        row.sfVsET = myCorr->GetTauIDSF_vsE(kSFIdTightTVL, tau);
+        row.sfVsMuVL = myCorr->GetTauIDSF_vsMu(kSFIdTightTVL, tau);
+    }
+    row.nTau = nTau;
+    row.tauPt = tau.Pt();
+    row.tauPtTesUp = tau.TesPtUp();
+    row.tauPtTesDown = tau.TesPtDown();
+    row.tauEta = tau.Eta();
+    row.tauPhi = tau.Phi();
+    row.tauDM = static_cast<int>(tau.DecayMode());
+    row.tauDMUParT = static_cast<int>(Tau_decayModeUParT[tauIdx]);
+    row.tauCharge = tau.Charge();
+    row.tauVsETight = tau.PassID(TauView::TauID{TauWP::MEDIUM, TauWP::TIGHT, TauWPvsMu::TIGHT, true, 0.2f, true});
+    row.leadTkRatio = Tau_leadTkPtOverTauPt[tauIdx];
+    row.upsilon = UpsilonFromRatio(ShiftedRatio(row.leadTkRatio, tau.MiniAODPt(), tau.Pt()));
+    row.upsilonTesUp = UpsilonFromRatio(ShiftedRatio(row.leadTkRatio, tau.MiniAODPt(), tau.TesPtUp()));
+    row.upsilonTesDown = UpsilonFromRatio(ShiftedRatio(row.leadTkRatio, tau.MiniAODPt(), tau.TesPtDown()));
+    const Particle met = ev.GetMETVector(Event::MET_Type::PUPPI);
+    row.met = met.Pt();
+    row.metPhi = met.Phi();
+    row.mT = TransverseMass(tau.P4(), met);
+
+    const float bWP = myCorr->GetBTaggingWP(JetTagging::JetFlavTagger::ParT, JetTagging::JetFlavTaggerWP::Medium);
+    for (std::size_t i = 0; i < jets.size(); ++i) {
+        const auto j = jets[i];
+        if (j.Pt() < kJetPtMin || std::fabs(j.Eta()) >= kJetEtaMax || !myCorr->PassJetID(j, JetView::JetID::TIGHT))
+            continue;
+        if (j.P4().DeltaR(tau.P4()) < kJetCleanDR)
+            continue;
+        ++row.nJet;
+        row.jet1Pt = std::max(row.jet1Pt, static_cast<float>(j.Pt()));
+        if (j.GetTaggerResult(JetTagging::JetFlavTagger::ParT, JetTagging::JetFlavTaggerScoreType::B) > bWP)
+            ++row.nBJet;
+    }
+
+    row.trgTau180 = tau180;
+    row.trgPNet130L = pnetL;
+    row.trgPNet130M = pnetM;
+    row.trgPNet130T = pnetT;
+    if (tau180 || pnetL || pnetM || pnetT) {
+        const TrigObjViewCollection trigobjs = GetAllTrigObjViews();
+        const auto matched = MatchViewsToTrigObjs(taus, trigobjs, kTauTrigMatchDR, 15);
+        row.tauTrigObjMatch = tauIdx < matched.size() && matched[tauIdx] >= 0;
+        row.trgTau180Match = tau180 && row.tauTrigObjMatch;
+    }
+    row.trgMETNoMu120 = ev.PassTrigger(kTrgMETNoMu120);
+    row.trgMETNoMu120HT60 = ev.PassTrigger(kTrgMETNoMu120HT60);
+    row.trgMETNoMu140 = ev.PassTrigger(kTrgMETNoMu140);
+    row.trgMET120 = ev.PassTrigger(kTrgMET120);
+    row.trgMET120IsoTrk50 = ev.PassTrigger(kTrgMET120IsoTrk50);
+
+    row.genFlav = IsDATA ? -1 : static_cast<int>(tau.GenPartFlav());
+    if (row.genFlav == 5) {
+        const GenViewCollection particles = GetAllGenViews();
+        GenRecord rec;
+        for (std::size_t i = 0; i < particles.size(); ++i) {
+            const auto p = particles[i];
+            rec.pt.push_back(p.Pt());
+            rec.eta.push_back(p.Eta());
+            rec.phi.push_back(p.Phi());
+            rec.mass.push_back(p.Mass());
+            rec.pdgId.push_back(p.PdgId());
+            rec.mother.push_back(p.MotherIndex());
+            rec.statusFlags.push_back(p.StatusFlags());
+        }
+        const std::vector<GenTau> genTaus = BuildGenTausFromW(rec);
+        const GenTau *best = nullptr;
+        float bestDR = kGenMatchDR;
+        for (const GenTau &g : genTaus) {
+            if (g.leptonic || g.visible.Pt() <= 0.)
+                continue;
+            const float dr = g.visible.DeltaR(tau.P4());
+            if (dr < bestDR) {
+                bestDR = dr;
+                best = &g;
+            }
+        }
+        if (best) {
+            const PolarimeterResult r = ComputePolarimeter(best->tau, best->charged, best->neutral, best->genDM);
+            row.genDM = best->genDM;
+            row.genOrigin = static_cast<int>(best->origin);
+            row.genCharge = best->charge;
+            row.genValidE = r.validE;
+            row.genOmegaE = r.omegaE;
+            row.genUpsilon = r.upsilon;
+            row.genVisPt = best->visible.Pt();
+            row.genTauPt = best->tau.Pt();
+            if (best->ancestorIndex >= 0)
+                row.genWPt = rec.P4(best->ancestorIndex).Pt();
+        }
+    }
+    wTau_.Fill();
 }

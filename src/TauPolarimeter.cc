@@ -219,6 +219,20 @@ float TemplateWeight(float omega, float pTarget, float pGen, float cap) {
     return static_cast<float>(std::min<double>(RawTemplateWeight(omega, pTarget, pGen), cap));
 }
 
+double OmegaLeptonic(const TLorentzVector &tau, const TLorentzVector &lepton) {
+    if (tau.E() <= 0. || lepton.E() <= 0. || tau.P() <= 0.)
+        return std::numeric_limits<double>::quiet_NaN();
+    TLorentzVector l = lepton;
+    l.Boost(-tau.BoostVector());                 // pure boost: rest-frame z = tau flight direction
+    const double m = tau.M() > 0.5 ? tau.M() : kTauMass;
+    const double x = std::clamp(2. * l.E() / m, 0., 1.);
+    const double p = l.P();
+    if (p <= 0.)
+        return std::numeric_limits<double>::quiet_NaN();
+    const double cosTheta = l.Vect().Dot(tau.Vect().Unit()) / p;
+    return std::clamp(cosTheta * (1. - 2. * x) / (3. - 2. * x), -1., 1.);
+}
+
 float UpsilonFromRatio(float leadTkPtOverTauPt) { return 2.f * leadTkPtOverTauPt - 1.f; }
 
 float ShiftedRatio(float ratio, float miniAODPt, float shiftedPt) {

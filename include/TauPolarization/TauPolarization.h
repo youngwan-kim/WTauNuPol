@@ -15,6 +15,9 @@
 //   ZMuMu    : Z -> mu mu + jets CR (ZMuMuEvents), DY modelling validation
 //   ZTauTau  : Z -> tau_mu tau_h (ZTauTauEvents): 0 b jets, no jet-count requirement,
 //              Medium (region 4) and anti-iso (region 5) tau_h; Phase C (DM1 TES, closure)
+//   WTauDesign : W -> tau_h nu (Phase D, WTauEvents): one tau_h (loose DeepTau, WP levels stored), no
+//              isolated lepton; single-tau (HPS180, PNet130) and MET trigger decisions stored. MC: no
+//              trigger requirement unless --userflags TrgTau180; data (Tau stream): HPS180 or PNet130
 class TauPolarization final : public AnalyzerCore {
 public:
     void initializeAnalyzer() override;
@@ -37,6 +40,43 @@ private:
 
     void BookZMuMu();
     void RunZMuMu();
+
+    void ValidateWTauDesign();
+    void BookWTauDesign();
+    void RunWTauDesign();
+    struct WTauRow {
+        float weight = 0.f;      // MC weight x pileup (no tau_h ID SFs, no luminosity); 1 on data
+        // DeepTau 2018v2p5 WP levels of the selected tau_h (NanoAOD: vsJet / vsE 1 VVVLoose .. 8 VVTight,
+        // vsMu 1 VLoose .. 4 Tight) and the ID SFs for every WP the 2024 POG file provides (vsE: VVLoose,
+        // Tight only), so the WP combination of the single-tau trigger SF can be chosen in the scripts
+        int idVsJet = 0, idVsE = 0, idVsMu = 0;
+        // vsJet SFs depend on the vsE WP they are paired with: M / T with vsE VVLoose (sfVsJetM) or Tight (..eT)
+        float sfVsJetM = 1.f, sfVsJetMeT = 1.f, sfVsJetT = 1.f, sfVsEVVL = 1.f, sfVsET = 1.f, sfVsMuVL = 1.f, sfVsMuT = 1.f;
+        float tauPt = 0.f, tauPtTesUp = 0.f, tauPtTesDown = 0.f, tauEta = 0.f, tauPhi = 0.f;
+        int tauDM = -1, tauDMUParT = -1, tauCharge = 0;
+        bool tauVsETight = false;// vsE Tight (selection uses VVLoose)
+        bool tauPassMedium = false;// vsJet Medium (selection: VVLoose; fails Medium = fake-factor application region)
+        float leadTkRatio = -1.f;
+        float upsilon = -9.f, upsilonTesUp = -9.f, upsilonTesDown = -9.f;
+        int nTau = 0;            // tau_h candidates passing the ID
+        float met = 0.f, metPhi = 0.f, mT = 0.f;   // PUPPI MET
+        int nJet = 0, nBJet = 0;
+        float jet1Pt = 0.f;
+        // trigger decisions
+        bool trgTau180 = false;          // HLT_LooseDeepTauPFTauHPS180_L2NN_eta2p1
+        bool trgTau180Match = false;     // ... and the tau_h matched to a tau trigger object (dR < 0.5)
+        bool trgPNet130L = false, trgPNet130M = false, trgPNet130T = false;  // HLT_SinglePNetTauhPFJet130_*_L2NN_eta2p3
+        bool tauTrigObjMatch = false;    // tau_h matched to a tau trigger object (any single-tau path fired)
+        bool trgMETNoMu120 = false, trgMETNoMu120HT60 = false, trgMETNoMu140 = false;
+        bool trgMET120 = false;          // HLT_PFMET120_PFMHT120_IDTight
+        bool trgMET120IsoTrk50 = false;  // HLT_MET120_IsoTrk50
+        // matched generator tau from a W (genFlav 5): polarimeter and W pT
+        int genFlav = -1, genDM = -1, genOrigin = -1, genCharge = 0;
+        bool genValidE = false;
+        float genOmegaE = -9.f, genUpsilon = -9.f, genVisPt = 0.f, genTauPt = 0.f, genWPt = -1.f;
+    };
+    WTauRow wRow_;
+    RNTupleHandle wTau_;
 
     struct ZMuMuRow {
         float weight = 0.f;
@@ -72,6 +112,13 @@ private:
         float visTauDR = -1.f;   // dR(daughter sum, matched GenVisTau)
         float visTauRelDE = -9.f;// (E_daughters - E_GenVisTau) / E_GenVisTau
         float nuResidual = -1.f; // |(tau - vis) - stored nu_tau| / E_tau, -1 if nu not stored
+        bool validLep = false;   // leptonic decays: omegaLep computed (TauPolarimeter.h, OmegaLeptonic)
+        float omegaLep = -9.f;
+        // Z -> tau tau (--userflags GenZ): the other tau of the same Z, -1 / -9 otherwise
+        float pairMass = -1.f;   // m(tau tau) at generator level
+        int partnerDM = -9;
+        bool partnerValid = false;
+        float partnerOmega = -9.f; // omegaE (hadronic, gen DM 0 / 1) or omega_l (leptonic)
     };
 
     // One row per selected mu tau_h event (OS and SS), before the sign cut.
@@ -131,6 +178,12 @@ private:
         float genVisPt = 0.f;
         float genTauPt = 0.f;
         float genMatchDR = -1.f;
+        // The other tau from the same Z (ZTauTau), for the pair (spin-correlated) reweighting:
+        // m(tau tau) and its polarimeter (omegaE if hadronic gen DM 0 / 1, omega_l if leptonic).
+        float genPairMass = -1.f;
+        int genPartnerDM = -9;
+        bool genPartnerValid = false;
+        float genPartnerOmega = -9.f;
     };
 
     GenTauRow genRow_;

@@ -1,5 +1,7 @@
 #include <TauPolarization/GenTauBuilder.h>
 
+#include <cmath>
+
 #include <gtest/gtest.h>
 
 using namespace TauPol;
@@ -131,4 +133,34 @@ TEST(GenTauBuilder, AcceptZAddsZTaus) {
     EXPECT_EQ(withZ[1].origin, TauOrigin::Z);
     EXPECT_EQ(withZ[1].genDM, kDM0);
     EXPECT_EQ(withZ[2].origin, TauOrigin::W);
+}
+
+TEST(GenTauBuilder, ZPairWithLeptonicPartner) {
+    RecordMaker m;
+    // Z -> tau- tau+; tau- -> mu- nu nu, tau+ -> pi+ pi0 nubar
+    const int z = m.Add(23, -1, 5.f, 0.f, 0.f, true, 91.f);
+    const int t1 = m.Add(15, z, 40.f, 0.3f, 0.5f);
+    m.Add(13, t1, 25.f, 0.3f, 0.5f);
+    m.Add(-14, t1, 8.f, 0.31f, 0.49f);
+    m.Add(16, t1, 7.f, 0.29f, 0.51f);
+    const int t2 = m.Add(-15, z, 42.f, -0.4f, 3.5f);
+    m.Add(211, t2, 22.f, -0.4f, 3.5f);
+    m.Add(111, t2, 12.f, -0.41f, 3.52f);
+    m.Add(-16, t2, 8.f, -0.39f, 3.48f);
+
+    EXPECT_TRUE(BuildGenTausFromW(m.rec).empty());        // Z taus only with acceptZ
+    const auto taus = BuildGenTaus(m.rec, true);
+    ASSERT_EQ(taus.size(), 2u);
+    EXPECT_EQ(taus[0].origin, TauOrigin::Z);
+    EXPECT_EQ(taus[0].ancestorIndex, z);
+    EXPECT_EQ(taus[1].ancestorIndex, z);
+    EXPECT_TRUE(taus[0].leptonic);
+    EXPECT_EQ(taus[0].leptonPdgId, 13);
+    EXPECT_NEAR(taus[0].lepton.Pt(), 25., 1e-4);
+    EXPECT_EQ(taus[1].genDM, kDM1);
+    EXPECT_FALSE(taus[1].leptonic);
+    EXPECT_GT((taus[0].tau + taus[1].tau).M(), 10.);
+    const double w = OmegaLeptonic(taus[0].tau, taus[0].lepton);
+    EXPECT_TRUE(std::isfinite(w));
+    EXPECT_LE(std::abs(w), 1.);
 }

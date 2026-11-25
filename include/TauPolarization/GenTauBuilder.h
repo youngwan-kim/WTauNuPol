@@ -25,10 +25,13 @@ struct GenTau {
     int charge = 0;           // +-1
     TauOrigin origin = TauOrigin::W;
     int ancestorPdgId = 0;    // first non tau ancestor (+-24, or 23 with acceptZ)
+    int ancestorIndex = -1;   // its GenPart index (the two taus of one Z share it)
     TLorentzVector tau, charged, neutral, visible;
     int chargedPdgId = 0;     // leading charged hadron 
     int nChargedHadrons = 0, nPi0 = 0, nPhotons = 0, nOtherNeutral = 0;
     bool leptonic = false;
+    TLorentzVector lepton;    // leptonic decays: the charged lepton (leading in energy)
+    int leptonPdgId = 0;
     int genDM = kDMOther;     // from the stored daughters
     bool hasNu = false;
     TLorentzVector nu;
