@@ -30,6 +30,14 @@ constexpr float kJetEtaMax = 2.5f;
 constexpr float kJetCleanDR = 0.4f;
 constexpr int kNJetMin = 2;
 constexpr int kNBJetMin = 1;
+// single tau trigger of the W -> tau_h nu selection: DeepTau180 OR PNet130 (Loose, Medium, Tight),  tau_h matched to a tau trigger object (id 15)
+const char *kTrgTau180 = "HLT_LooseDeepTauPFTauHPS180_L2NN_eta2p1";
+constexpr float kTauTrigMatchDR = 0.5f;
+// JME regrouped ("reduced set") JES sources for 2024: 6 correlated across years, 5 for 2024 only
+const std::vector<TString> kJESRegrouped = {"Regrouped_Absolute", "Regrouped_BBEC1", "Regrouped_EC2",
+                                            "Regrouped_FlavorQCD", "Regrouped_HF", "Regrouped_RelativeBal",
+                                            "Regrouped_Absolute_2024", "Regrouped_BBEC1_2024", "Regrouped_EC2_2024",
+                                            "Regrouped_HF_2024", "Regrouped_RelativeSample_2024"};
 constexpr float kGenMatchDR = 0.2f;
 
 // field order is {vsJet, vsE, vsMu, requireNewDM, maxDz, requireCalibratedDecayMode}.
@@ -373,6 +381,7 @@ void TauPolarization::BindRecoFields(RNTupleHandle &h) {
             .Field("nJetJERUp", r.nJetJERUp).Field("nJetJERDown", r.nJetJERDown)
             .Field("nBJetJESUp", r.nBJetJESUp).Field("nBJetJESDown", r.nBJetJESDown)
             .Field("nBJetJERUp", r.nBJetJERUp).Field("nBJetJERDown", r.nBJetJERDown)
+            .Field("laneJESNJet", r.laneJESNJet).Field("laneJESNBJet", r.laneJESNBJet)
             .Field("wTauIDvsJetUp", r.wTauIDvsJetUp).Field("wTauIDvsJetDown", r.wTauIDvsJetDown)
             .Field("wTauIDvsEUp", r.wTauIDvsEUp).Field("wTauIDvsEDown", r.wTauIDvsEDown)
             .Field("wTauIDvsMuUp", r.wTauIDvsMuUp).Field("wTauIDvsMuDown", r.wTauIDvsMuDown)
@@ -409,6 +418,10 @@ void TauPolarization::BindRecoFields(RNTupleHandle &h) {
         .Field("tauCharge", recoRow_.tauCharge)
         .Field("tauDM", recoRow_.tauDM)
         .Field("tauDMUParT", recoRow_.tauDMUParT)
+        .Field("trgTau180", recoRow_.trgTau180).Field("trgPNet130L", recoRow_.trgPNet130L)
+        .Field("trgPNet130M", recoRow_.trgPNet130M).Field("trgPNet130T", recoRow_.trgPNet130T)
+        .Field("tauTrigObjMatch", recoRow_.tauTrigObjMatch)
+        .Field("idVsE", recoRow_.idVsE).Field("idVsMu", recoRow_.idVsMu)
         .Field("leadTkRatio", recoRow_.leadTkRatio)
         .Field("upsilon", recoRow_.upsilon)
         .Field("upsilonTesUp", recoRow_.upsilonTesUp)
@@ -589,6 +602,7 @@ void TauPolarization::RunMuTau(MuTauMode mode) {
     const int region = regionFor(nJet, nBJet);
 
     int laneNJ[4] = {nJet, nJet, nJet, nJet}, laneNB[4] = {nBJet, nBJet, nBJet, nBJet};
+    std::vector<short> laneJESNJ, laneJESNB;
     bool anyLane = region >= 0;
     if (doSyst_ && !IsDATA) {
         const var jesV[4] = {var::up, var::down, var::nom, var::nom};
@@ -606,6 +620,31 @@ void TauPolarization::RunMuTau(MuTauMode mode) {
                     ++laneNB[l];
             }
             anyLane = anyLane || regionFor(laneNJ[l], laneNB[l]) >= 0;
+        }
+        // JME regrouped JES sources (kJESRegrouped order) x (up, down): relative shift of the NanoAOD jet pT
+        // that the nominal counts use, same jet definition and cleaning as the nominal
+        laneJESNJ.clear();
+        laneJESNB.clear();
+        for (const TString &src : kJESRegrouped) {
+            for (const float sign : {1.f, -1.f}) {
+                short nj = 0, nb = 0;
+                for (std::size_t i = 0; i < jets.size(); ++i) {
+                    const auto j = jets[i];
+                    const float unc = myCorr->GetJESUncertainty(j.Eta(), j.CorrectedPt(), src);
+                    if (j.Pt() * (1.f + sign * unc) < kJetPtMin || std::fabs(j.Eta()) >= kJetEtaMax)
+                        continue;
+                    if (!myCorr->PassJetID(j, JetView::JetID::TIGHT))
+                        continue;
+                    if (j.P4().DeltaR(muon.P4()) < kJetCleanDR || j.P4().DeltaR(tau.P4()) < kJetCleanDR)
+                        continue;
+                    ++nj;
+                    if (j.GetTaggerResult(JetTagging::JetFlavTagger::ParT, JetTagging::JetFlavTaggerScoreType::B) > bWP)
+                        ++nb;
+                }
+                laneJESNJ.push_back(nj);
+                laneJESNB.push_back(nb);
+                anyLane = anyLane || regionFor(nj, nb) >= 0;
+            }
         }
     }
     if (ztt || nJet >= kNJetMin)
@@ -655,6 +694,8 @@ void TauPolarization::RunMuTau(MuTauMode mode) {
     row.nBJetJESDown = laneNB[1];
     row.nBJetJERUp = laneNB[2];
     row.nBJetJERDown = laneNB[3];
+    row.laneJESNJet = laneJESNJ;
+    row.laneJESNBJet = laneJESNB;
     if (doSyst_ && !IsDATA) {
         const auto ratio = [](float nom, float v) { return nom > 0.f ? v / nom : 1.f; };
         if (tauMedium) {
@@ -721,6 +762,22 @@ void TauPolarization::RunMuTau(MuTauMode mode) {
     row.tauDMUParT = static_cast<int>(Tau_decayModeUParT[tauIdx]);
     row.leadTkRatio = Tau_leadTkPtOverTauPt[tauIdx];
     row.upsilon = UpsilonFromRatio(ShiftedRatio(row.leadTkRatio, tau.MiniAODPt(), tau.Pt()));
+    // single-tau trigger tag-and-probe (muon-triggered events, the tau_h is the probe): decisions of the
+    // W -> tau_h nu trigger OR and the trigger-object match of the selected tau_h; DeepTau vsE / vsMu levels
+    {
+        const auto raw = [](const auto &br) { return br.valid() && static_cast<bool>(br); };
+        row.trgTau180 = ev.PassTrigger(kTrgTau180);
+        row.trgPNet130L = raw(HLT_SinglePNetTauhPFJet130_Loose_L2NN_eta2p3);
+        row.trgPNet130M = raw(HLT_SinglePNetTauhPFJet130_Medium_L2NN_eta2p3);
+        row.trgPNet130T = raw(HLT_SinglePNetTauhPFJet130_Tight_L2NN_eta2p3);
+        row.tauTrigObjMatch = false;
+        if (row.trgTau180 || row.trgPNet130L || row.trgPNet130M || row.trgPNet130T) {
+            const auto m = MatchViewsToTrigObjs(taus, GetAllTrigObjViews(), kTauTrigMatchDR, 15);
+            row.tauTrigObjMatch = tauIdx < m.size() && m[tauIdx] >= 0;
+        }
+        row.idVsE = Tau_idDeepTau2018v2p5VSe[tauIdx];
+        row.idVsMu = Tau_idDeepTau2018v2p5VSmu[tauIdx];
+    }
     row.tauPtTesUp = tau.TesPtUp();
     row.tauPtTesDown = tau.TesPtDown();
     row.upsilonTesUp = UpsilonFromRatio(ShiftedRatio(row.leadTkRatio, tau.MiniAODPt(), tau.TesPtUp()));
@@ -936,13 +993,11 @@ void TauPolarization::RunZMuMu() {
 //   energy-scale lane, |eta| < 2.3), no loose e / mu (pT > 10 GeV), noise filters and jet veto map,
 //   no trigger requirement: the candidate trigger decisions are stored per event.
 namespace {
-const char *kTrgTau180 = "HLT_LooseDeepTauPFTauHPS180_L2NN_eta2p1";
 const char *kTrgMETNoMu120 = "HLT_PFMETNoMu120_PFMHTNoMu120_IDTight";
 const char *kTrgMETNoMu120HT60 = "HLT_PFMETNoMu120_PFMHTNoMu120_IDTight_PFHT60";
 const char *kTrgMETNoMu140 = "HLT_PFMETNoMu140_PFMHTNoMu140_IDTight";
 const char *kTrgMET120 = "HLT_PFMET120_PFMHT120_IDTight";
 const char *kTrgMET120IsoTrk50 = "HLT_MET120_IsoTrk50";
-constexpr float kTauTrigMatchDR = 0.5f;
 // loose selection so that any POG single-tau trigger SF combination (vsJet, vsE, vsMu) can be chosen later
 const TauView::TauID kTauIDDesign{TauWP::VVLOOSE, TauWP::VVLOOSE, TauWPvsMu::VLOOSE, true, 0.2f, true};
 // WP combinations whose ID SFs are stored (vsJet, vsE, vsMu); only the field matching the name is used
@@ -976,7 +1031,9 @@ void TauPolarization::BookWTauDesign() {
         .Field("genFlav", r.genFlav).Field("genDM", r.genDM).Field("genOrigin", r.genOrigin)
         .Field("genCharge", r.genCharge).Field("genValidE", r.genValidE).Field("genOmegaE", r.genOmegaE)
         .Field("genUpsilon", r.genUpsilon).Field("genVisPt", r.genVisPt).Field("genTauPt", r.genTauPt)
-        .Field("genWPt", r.genWPt);
+        .Field("genWPt", r.genWPt)
+        .Field("laneNJet", r.laneNJet).Field("laneNBJet", r.laneNBJet)
+        .Field("laneMet", r.laneMet).Field("laneMetPhi", r.laneMetPhi);
 }
 
 void TauPolarization::RunWTauDesign() {
@@ -1073,6 +1130,54 @@ void TauPolarization::RunWTauDesign() {
         row.jet1Pt = std::max(row.jet1Pt, static_cast<float>(j.Pt()));
         if (j.GetTaggerResult(JetTagging::JetFlavTagger::ParT, JetTagging::JetFlavTaggerScoreType::B) > bWP)
             ++row.nBJet;
+    }
+
+    // jet energy lanes: JES regrouped sources (up, down) then JER (up, down)
+    if (!IsDATA) {
+        const auto addLane = [&](const std::vector<float> &ptv) {
+            short nj = 0, nb = 0;
+            float dpx = 0.f, dpy = 0.f;
+            for (std::size_t i = 0; i < jets.size(); ++i) {
+                const auto j = jets[i];
+                dpx += (ptv[i] - j.Pt()) * std::cos(j.Phi());
+                dpy += (ptv[i] - j.Pt()) * std::sin(j.Phi());
+                if (ptv[i] < kJetPtMin || std::fabs(j.Eta()) >= kJetEtaMax || !myCorr->PassJetID(j, JetView::JetID::TIGHT))
+                    continue;
+                if (j.P4().DeltaR(tau.P4()) < kJetCleanDR)
+                    continue;
+                ++nj;
+                if (j.GetTaggerResult(JetTagging::JetFlavTagger::ParT, JetTagging::JetFlavTaggerScoreType::B) > bWP)
+                    ++nb;
+            }
+            const float mx = met.Px() - dpx, my = met.Py() - dpy;
+            row.laneNJet.push_back(nj);
+            row.laneNBJet.push_back(nb);
+            row.laneMet.push_back(std::hypot(mx, my));
+            row.laneMetPhi.push_back(std::atan2(my, mx));
+        };
+        std::vector<float> up(jets.size()), dn(jets.size());
+        for (const TString &src : kJESRegrouped) {
+            for (std::size_t i = 0; i < jets.size(); ++i) {
+                // relative shift applied to the jet pT the nominal counts and MET use (NanoAOD Pt), so a
+                // zero uncertainty is no shift (SmearedPtNominal differs from Pt)
+                const auto j = jets[i];
+                const float unc = myCorr->GetJESUncertainty(j.Eta(), j.CorrectedPt(), src);
+                up[i] = j.Pt() * (1.f + unc);
+                dn[i] = j.Pt() * (1.f - unc);
+            }
+            addLane(up);
+            addLane(dn);
+        }
+        for (std::size_t i = 0; i < jets.size(); ++i) {
+            // additive JER shift on top of the NanoAOD pT (a ratio to SmearedPtNominal blows up for jets
+            // smeared close to zero)
+            const auto j = jets[i];
+            const float s0 = j.SmearedPtNominal();
+            up[i] = std::max(0.f, j.Pt() + (j.SmearedPtUp() - s0));
+            dn[i] = std::max(0.f, j.Pt() + (j.SmearedPtDown() - s0));
+        }
+        addLane(up);
+        addLane(dn);
     }
 
     row.trgTau180 = tau180;

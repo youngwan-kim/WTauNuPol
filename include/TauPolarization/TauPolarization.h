@@ -74,6 +74,11 @@ private:
         int genFlav = -1, genDM = -1, genOrigin = -1, genCharge = 0;
         bool genValidE = false;
         float genOmegaE = -9.f, genUpsilon = -9.f, genVisPt = 0.f, genTauPt = 0.f, genWPt = -1.f;
+        // Jet energy lanes (MC): the 11 JME regrouped JES sources of 2024 (kJESRegrouped order) x (up, down),
+        // then JER up, down: jet / b-jet counts and the MET shifted by minus the vector sum of the jet pT
+        // shifts (as AnalyzerCore::PropagateJetSystToMET). Empty on data.
+        std::vector<short> laneNJet, laneNBJet;
+        std::vector<float> laneMet, laneMetPhi;
     };
     WTauRow wRow_;
     RNTupleHandle wTau_;
@@ -130,10 +135,17 @@ private:
         bool tauPassMedium = true;
         bool oppositeSign = false;
         int nJet = 0, nBJet = 0;
+        // single-tau trigger tag-and-probe: W -> tau_h nu trigger OR decisions, tau_h matched to a tau trigger
+        // object (dR < 0.5, only evaluated if a path fired), DeepTau vsE / vsMu levels (NanoAOD integers)
+        bool trgTau180 = false, trgPNet130L = false, trgPNet130M = false, trgPNet130T = false;
+        bool tauTrigObjMatch = false;
+        int idVsE = 0, idVsMu = 0;
         // --userflags Syst: jet counts per JES/JER lane and weight ratios varied / nominal
         // (1 on data). Not re-evaluated per JES/JER lane: MET, m_T, the b-tag weight.
         int nJetJESUp = 0, nJetJESDown = 0, nJetJERUp = 0, nJetJERDown = 0;
         int nBJetJESUp = 0, nBJetJESDown = 0, nBJetJERUp = 0, nBJetJERDown = 0;
+        // JME regrouped JES sources (kJESRegrouped order) x (up, down): jet / b-jet counts (Syst, MC; empty on data)
+        std::vector<short> laneJESNJet, laneJESNBJet;
         float wTauIDvsJetUp = 1.f, wTauIDvsJetDown = 1.f, wTauIDvsEUp = 1.f, wTauIDvsEDown = 1.f;
         float wTauIDvsMuUp = 1.f, wTauIDvsMuDown = 1.f;
         float wMuIDUp = 1.f, wMuIDDown = 1.f, wMuIsoUp = 1.f, wMuIsoDown = 1.f;
