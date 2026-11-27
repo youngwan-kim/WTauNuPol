@@ -30,6 +30,7 @@ constexpr float kJetEtaMax = 2.5f;
 constexpr float kJetCleanDR = 0.4f;
 constexpr int kNJetMin = 2;
 constexpr int kNBJetMin = 1;
+constexpr float kHighPtSFMin = 140.f;   // tau_h pT above which the high-pT vsJet ID SF is used (TAU POG)
 // single tau trigger of the W -> tau_h nu selection: DeepTau180 OR PNet130 (Loose, Medium, Tight),  tau_h matched to a tau trigger object (id 15)
 const char *kTrgTau180 = "HLT_LooseDeepTauPFTauHPS180_L2NN_eta2p1";
 constexpr float kTauTrigMatchDR = 0.5f;
@@ -110,6 +111,26 @@ void TauPolarization::executeEvent() {
     if (doSyst_ && !IsDATA)
         ComputeModelWeights();
     RunTasks(true);
+}
+
+float TauPolarization::TauIDSFvsJet(const TauView::TauID &id, const TauView &tau, const MyCorrection::variation syst) const {
+    if (IsDATA)
+        return 1.f;
+    const float pt = tau.Pt();
+    const int dm = tau.DecayMode(), gm = tau.GenPartFlav();
+    if (gm != 5 || pt < kHighPtSFMin)
+        return myCorr->GetTauIDSF_vsJetRaw(id, pt, dm, gm, syst, "dm");
+    if (id.vsJet == TauWP::MEDIUM && id.vsE == TauWP::VVLOOSE) { // hard coded high pT ID SFs from Tau POG
+        constexpr float kEdges[3] = {100.f, 150.f, 250.f};
+        constexpr float kSF[3] = {0.96f, 1.09f, 1.18f};
+        constexpr float kUnc[3] = {0.07f, 0.08f, 0.13f};
+        int b = 0;
+        while (b < 2 && pt >= kEdges[b + 1])
+            ++b;
+        const float sign = syst == MyCorrection::variation::up ? 1.f : syst == MyCorrection::variation::down ? -1.f : 0.f;
+        return kSF[b] + sign * kUnc[b];
+    }
+    return myCorr->GetTauIDSF_vsJetRaw(id, pt, dm, gm, syst, "pt");
 }
 
 // SystSumW bins: 0 nominal, 1-6 muR up / down, muF up / down, muR = muF up / down,
@@ -658,7 +679,7 @@ void TauPolarization::RunMuTau(MuTauMode mode) {
     float weight = preWeight;
     if (!IsDATA) {
         if (tauMedium) {
-            weight *= myCorr->GetTauIDSF_vsJet(kTauID, tau);
+            weight *= TauIDSFvsJet(kTauID, tau);
             weight *= myCorr->GetTauIDSF_vsE(kTauID, tau);
             weight *= myCorr->GetTauIDSF_vsMu(kTauID, tau);
         } else {
@@ -699,9 +720,9 @@ void TauPolarization::RunMuTau(MuTauMode mode) {
     if (doSyst_ && !IsDATA) {
         const auto ratio = [](float nom, float v) { return nom > 0.f ? v / nom : 1.f; };
         if (tauMedium) {
-            const float n = myCorr->GetTauIDSF_vsJet(kTauID, tau);
-            row.wTauIDvsJetUp = ratio(n, myCorr->GetTauIDSF_vsJet(kTauID, tau, var::up));
-            row.wTauIDvsJetDown = ratio(n, myCorr->GetTauIDSF_vsJet(kTauID, tau, var::down));
+            const float n = TauIDSFvsJet(kTauID, tau);
+            row.wTauIDvsJetUp = ratio(n, TauIDSFvsJet(kTauID, tau, var::up));
+            row.wTauIDvsJetDown = ratio(n, TauIDSFvsJet(kTauID, tau, var::down));
         }
         const float nE = myCorr->GetTauIDSF_vsE(kTauID, tau);
         row.wTauIDvsEUp = ratio(nE, myCorr->GetTauIDSF_vsE(kTauID, tau, var::up));
@@ -1033,7 +1054,13 @@ void TauPolarization::BookWTauDesign() {
         .Field("genUpsilon", r.genUpsilon).Field("genVisPt", r.genVisPt).Field("genTauPt", r.genTauPt)
         .Field("genWPt", r.genWPt)
         .Field("laneNJet", r.laneNJet).Field("laneNBJet", r.laneNBJet)
-        .Field("laneMet", r.laneMet).Field("laneMetPhi", r.laneMetPhi);
+        .Field("laneMet", r.laneMet).Field("laneMetPhi", r.laneMetPhi)
+        .Field("genValid", r.genValid).Field("genOmega", r.genOmega);
+    if (doSyst_)
+        wTau_.Field("wMuRUp", r.wMuRUp).Field("wMuRDown", r.wMuRDown).Field("wMuFUp", r.wMuFUp)
+            .Field("wMuFDown", r.wMuFDown).Field("wMuRFUp", r.wMuRFUp).Field("wMuRFDown", r.wMuRFDown)
+            .Field("wISRUp", r.wISRUp).Field("wISRDown", r.wISRDown).Field("wFSRUp", r.wFSRUp)
+            .Field("wFSRDown", r.wFSRDown).Field("wPdf", r.wPdf);
 }
 
 void TauPolarization::RunWTauDesign() {
@@ -1085,6 +1112,19 @@ void TauPolarization::RunWTauDesign() {
 
     WTauRow &row = wRow_;
     row = WTauRow{};
+    if (doSyst_ && !IsDATA) {
+        row.wMuRUp = model_.muRUp;
+        row.wMuRDown = model_.muRDown;
+        row.wMuFUp = model_.muFUp;
+        row.wMuFDown = model_.muFDown;
+        row.wMuRFUp = model_.muRFUp;
+        row.wMuRFDown = model_.muRFDown;
+        row.wISRUp = model_.isrUp;
+        row.wISRDown = model_.isrDown;
+        row.wFSRUp = model_.fsrUp;
+        row.wFSRDown = model_.fsrDown;
+        row.wPdf = model_.pdf;
+    }
     const bool tauMedium = Tau_idDeepTau2018v2p5VSjet[tauIdx] >= 5;
     row.weight = preWeight;
     row.tauPassMedium = tauMedium;
@@ -1092,11 +1132,11 @@ void TauPolarization::RunWTauDesign() {
     row.idVsE = Tau_idDeepTau2018v2p5VSe[tauIdx];
     row.idVsMu = Tau_idDeepTau2018v2p5VSmu[tauIdx];
     if (!IsDATA) {          // ID SFs per WP, applied in the scripts for the chosen combination
-        row.sfVsJetM = myCorr->GetTauIDSF_vsJet(kSFIdMedVVLT, tau);
+        row.sfVsJetM = TauIDSFvsJet(kSFIdMedVVLT, tau);
         row.sfVsEVVL = myCorr->GetTauIDSF_vsE(kSFIdMedVVLT, tau);
         row.sfVsMuT = myCorr->GetTauIDSF_vsMu(kSFIdMedVVLT, tau);
-        row.sfVsJetT = myCorr->GetTauIDSF_vsJet(kSFIdTightTVL, tau);
-        row.sfVsJetMeT = myCorr->GetTauIDSF_vsJet(kSFIdMedTVL, tau);
+        row.sfVsJetT = TauIDSFvsJet(kSFIdTightTVL, tau);
+        row.sfVsJetMeT = TauIDSFvsJet(kSFIdMedTVL, tau);
         row.sfVsET = myCorr->GetTauIDSF_vsE(kSFIdTightTVL, tau);
         row.sfVsMuVL = myCorr->GetTauIDSF_vsMu(kSFIdTightTVL, tau);
     }
@@ -1229,6 +1269,8 @@ void TauPolarization::RunWTauDesign() {
             row.genCharge = best->charge;
             row.genValidE = r.validE;
             row.genOmegaE = r.omegaE;
+            row.genValid = r.valid;
+            row.genOmega = r.omega;
             row.genUpsilon = r.upsilon;
             row.genVisPt = best->visible.Pt();
             row.genTauPt = best->tau.Pt();

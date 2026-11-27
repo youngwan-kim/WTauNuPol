@@ -74,9 +74,13 @@ private:
         int genFlav = -1, genDM = -1, genOrigin = -1, genCharge = 0;
         bool genValidE = false;
         float genOmegaE = -9.f, genUpsilon = -9.f, genVisPt = 0.f, genTauPt = 0.f, genWPt = -1.f;
-        // Jet energy lanes (MC): the 11 JME regrouped JES sources of 2024 (kJESRegrouped order) x (up, down),
-        // then JER up, down: jet / b-jet counts and the MET shifted by minus the vector sum of the jet pT
-        // shifts (as AnalyzerCore::PropagateJetSystToMET). Empty on data.
+        bool genValid = false;   // exact polarimeter (from the stored angles; omegaE is used for the templates)
+        float genOmega = -9.f;
+        // --userflags Syst (MC): theory weights w_var / w_nom of TauPolarization::ComputeModelWeights (LHE muR,
+        // muF and correlated, PS ISR / FSR, LHE PDF members); inclusive sums per sample in SystSumW
+        float wMuRUp = 1.f, wMuRDown = 1.f, wMuFUp = 1.f, wMuFDown = 1.f, wMuRFUp = 1.f, wMuRFDown = 1.f;
+        float wISRUp = 1.f, wISRDown = 1.f, wFSRUp = 1.f, wFSRDown = 1.f;
+        std::vector<float> wPdf;
         std::vector<short> laneNJet, laneNBJet;
         std::vector<float> laneMet, laneMetPhi;
     };
@@ -215,6 +219,7 @@ private:
     };
     ModelWeights model_;
     void ComputeModelWeights();
+    float TauIDSFvsJet(const TauView::TauID &id, const TauView &tau, MyCorrection::variation syst = MyCorrection::variation::nom) const;
 
     ZMuMuRow zRow_;
     RNTupleHandle zMuMu_;
