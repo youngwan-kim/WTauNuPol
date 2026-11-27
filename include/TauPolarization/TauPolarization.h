@@ -40,6 +40,21 @@ private:
 
     void BookZMuMu();
     void RunZMuMu();
+    // W -> mu nu control region 
+    void BookWMuNu();
+    void RunWMuNu();
+    struct WMuNuRow {
+        float weight = 0.f;      // MC weight x trigger lumi x pileup x muon ID / iso / trigger SFs (1 on data)
+        float muPt = 0.f, muEta = 0.f, muPhi = 0.f;
+        int muCharge = 0;
+        float met = 0.f, metPhi = 0.f, mT = 0.f, wPt = 0.f, dphi = 0.f;   // PUPPI MET; W pT = |pT(mu) + MET|
+        int nJet = 0, nBJet = 0;
+        float jet1Pt = 0.f;
+        int nTauMedium = 0;      // tau_h (Medium vsJet, VVLoose vsE, VLoose vsMu), pT > 20 GeV, dR(mu) > 0.4
+        float genWPt = -1.f;     // MC: pT of the generated W (last copy), -1 if none
+    };
+    WMuNuRow wmRow_;
+    RNTupleHandle wMuNu_;
 
     void ValidateWTauDesign();
     void BookWTauDesign();

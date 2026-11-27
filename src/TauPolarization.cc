@@ -101,6 +101,8 @@ void TauPolarization::RegisterTasks() {
                  [] {}, [this] { BookMuTauCR(); }, [this] { RunMuTau(MuTauMode::CR); });
     RegisterTask("ZTauTau", TaskOptions{false, TaskSystematicPolicy::CentralOnly},
                  [] {}, [this] { BookZTauTau(); }, [this] { RunMuTau(MuTauMode::ZTT); });
+    RegisterTask("WMuNu", TaskOptions{false, TaskSystematicPolicy::CentralOnly},
+                 [] {}, [this] { BookWMuNu(); }, [this] { RunWMuNu(); });
     RegisterTask("WTauDesign", TaskOptions{false, TaskSystematicPolicy::CentralOnly},
                  [this] { ValidateWTauDesign(); }, [this] { BookWTauDesign(); }, [this] { RunWTauDesign(); });
 }
@@ -874,6 +876,109 @@ void TauPolarization::RunMuTau(MuTauMode mode) {
 }
 
 // ZMuMu DY callibration
+void TauPolarization::BookWMuNu() {
+    wMuNu_ = Output().Book("WMuNuEvents");
+    WMuNuRow &r = wmRow_;
+    wMuNu_.Field("weight", r.weight).Field("muPt", r.muPt).Field("muEta", r.muEta).Field("muPhi", r.muPhi)
+        .Field("muCharge", r.muCharge).Field("met", r.met).Field("metPhi", r.metPhi).Field("mT", r.mT)
+        .Field("wPt", r.wPt).Field("dphi", r.dphi).Field("nJet", r.nJet).Field("nBJet", r.nBJet)
+        .Field("jet1Pt", r.jet1Pt).Field("nTauMedium", r.nTauMedium).Field("genWPt", r.genWPt);
+}
+
+// W -> mu nu CR  to calibrate the normalization of the W prediction
+void TauPolarization::RunWMuNu() {
+    auto hists = Hists("WMuNu");
+    const Event ev = GetEvent();
+    const float preWeight = IsDATA ? 1.f : MCweight() * ev.GetTriggerLumi(kMuonTrigger) * myCorr->GetPUWeight(ev.nTrueInt());
+    hists.Fill("Events", 0.5f, preWeight, 1, 0.f, 1.f);
+    if (IsDATA && !myCorr->IsGoldenLumi(RunNumber, ev.lumi()))
+        return;
+    if (!ev.PassTrigger(kMuonTrigger))
+        return;
+    const JetViewCollection jets = GetAllJetViews();
+    if (!PassNoiseFilterCommon(jets, ev, Event::MET_Type::PUPPI) || !PassJetVetoMap(jets))
+        return;
+    const MuonViewCollection muons = GetAllMuonViews();
+    std::vector<std::size_t> tight;
+    int nLooseMuons = 0;
+    for (std::size_t i = 0; i < muons.size(); ++i) {
+        const auto mu = muons[i];
+        if (std::fabs(mu.Eta()) > kMuonEtaMax)
+            continue;
+        if (mu.Pt() > kVetoLeptonPtMin && mu.PassID(MuonView::MuonID::POG_LOOSE))
+            ++nLooseMuons;
+        if (mu.Pt() > kMuonPtMin && mu.PassID(MuonView::MuonID::POG_TIGHT) && mu.PfRelIso04() < kMuonIsoMax)
+            tight.push_back(i);
+    }
+    if (tight.size() != 1 || nLooseMuons != 1)
+        return;
+    const ElectronViewCollection electrons = GetAllElectronViews();
+    for (std::size_t i = 0; i < electrons.size(); ++i)
+        if (electrons[i].Pt() > kVetoLeptonPtMin && electrons[i].PassID(ElectronView::ElectronID::POG_LOOSE))
+            return;
+    const std::size_t muIdx = tight.front();
+    const auto muon = muons[muIdx];
+    const auto matched = MatchViewsToTrigObjs(muons, GetAllTrigObjViews(), 0.1f, 13);
+    if (muIdx >= matched.size() || matched[muIdx] < 0)
+        return;
+    const Particle met = ev.GetMETVector(Event::MET_Type::PUPPI);
+    const float wx = muon.P4().Px() + met.Px(), wy = muon.P4().Py() + met.Py();
+    const float wPt = std::hypot(wx, wy);
+    if (wPt < 100.f)
+        return;
+
+    WMuNuRow &row = wmRow_;
+    row = WMuNuRow{};
+    float weight = preWeight;
+    if (!IsDATA) {
+        weight *= myCorr->GetMuonIDSF(kMuonIDKey, muon);
+        weight *= myCorr->GetMuonIDSF(kMuonIsoKey, muon);
+        const float effData = myCorr->GetMuonTriggerEff(kMuonTriggerKey, muon.Eta(), muon.Pt(), true);
+        const float effMC = myCorr->GetMuonTriggerEff(kMuonTriggerKey, muon.Eta(), muon.Pt(), false);
+        if (effMC > 0.f)
+            weight *= effData / effMC;
+    }
+    row.weight = weight;
+    row.muPt = muon.Pt();
+    row.muEta = muon.Eta();
+    row.muPhi = muon.Phi();
+    row.muCharge = muon.Charge();
+    row.met = met.Pt();
+    row.metPhi = met.Phi();
+    row.mT = TransverseMass(muon.P4(), met);
+    row.wPt = wPt;
+    row.dphi = std::fabs(std::remainder(static_cast<double>(muon.Phi() - met.Phi()), 2.0 * M_PI));
+    const float bWP = myCorr->GetBTaggingWP(JetTagging::JetFlavTagger::ParT, JetTagging::JetFlavTaggerWP::Medium);
+    for (std::size_t i = 0; i < jets.size(); ++i) {
+        const auto j = jets[i];
+        if (j.Pt() < kJetPtMin || std::fabs(j.Eta()) >= kJetEtaMax || !myCorr->PassJetID(j, JetView::JetID::TIGHT))
+            continue;
+        if (j.P4().DeltaR(muon.P4()) < kJetCleanDR)
+            continue;
+        ++row.nJet;
+        row.jet1Pt = std::max(row.jet1Pt, static_cast<float>(j.Pt()));
+        if (j.GetTaggerResult(JetTagging::JetFlavTagger::ParT, JetTagging::JetFlavTaggerScoreType::B) > bWP)
+            ++row.nBJet;
+    }
+    const TauViewCollection taus = GetAllTauViews();
+    const TauView::TauID tauVeto{TauWP::MEDIUM, TauWP::VVLOOSE, TauWPvsMu::VLOOSE, true, 0.2f, true};
+    for (std::size_t i = 0; i < taus.size(); ++i) {
+        const auto t = taus[i];
+        if (t.Pt() > 20.f && std::fabs(t.Eta()) < 2.3f && t.PassID(tauVeto) && t.P4().DeltaR(muon.P4()) > 0.4)
+            ++row.nTauMedium;
+    }
+    if (!IsDATA) {
+        const GenViewCollection gens = GetAllGenViews();
+        constexpr unsigned short kLastCopy = 1u << 13;
+        for (std::size_t i = 0; i < gens.size(); ++i)
+            if (std::abs(gens[i].PdgId()) == 24 && (gens[i].StatusFlags() & kLastCopy)) {
+                row.genWPt = gens[i].P4().Pt();
+                break;
+            }
+    }
+    wMuNu_.Fill();
+}
+
 void TauPolarization::BookZMuMu() {
     zMuMu_ = Output().Book("ZMuMuEvents"); // the histogram directory is ZMuMu
     zMuMu_.Field("weight", zRow_.weight)
