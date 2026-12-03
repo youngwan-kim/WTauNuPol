@@ -50,12 +50,36 @@ private:
         float met = 0.f, metPhi = 0.f, mT = 0.f, wPt = 0.f, dphi = 0.f;   // PUPPI MET; W pT = |pT(mu) + MET|
         int nJet = 0, nBJet = 0;
         float jet1Pt = 0.f;
+        // fixed-WP b-tag event weight (BTV method 1a, ParT Medium, selected jets; not in `weight`, 1 on data) and,
+        // with --userflags Syst, varied / nominal ratios of the b-tag (heavy, light) and pileup weights
+        float btagWeight = 1.f;
+        float wBtagHeavyUp = 1.f, wBtagHeavyDown = 1.f, wBtagLightUp = 1.f, wBtagLightDown = 1.f;
+        float wPUUp = 1.f, wPUDown = 1.f;
         int nTauMedium = 0;      // tau_h (Medium vsJet, VVLoose vsE, VLoose vsMu), pT > 20 GeV, dR(mu) > 0.4
         float genWPt = -1.f;     // MC: pT of the generated W (last copy), -1 if none
     };
     WMuNuRow wmRow_;
     RNTupleHandle wMuNu_;
 
+    // b-tag event weight of method 1a over jets passing `use`, with heavy / light variations (Syst only)
+    struct BTagWeights { float nom = 1.f, hUp = 1.f, hDown = 1.f, lUp = 1.f, lDown = 1.f; };
+    void AddBTagJet(BTagWeights &bw, float eta, float pt, int flav, bool tagged) const;
+    // b-tag weight and the b-tag / pileup ratios into a W row (MC; ratios only with --userflags Syst)
+    template <typename Row> void FillBTagPU(Row &row, const BTagWeights &bw, const Event &ev) const {
+        if (IsDATA)
+            return;
+        row.btagWeight = bw.nom;
+        if (!doSyst_)
+            return;
+        const auto ratio = [](float n, float v) { return n != 0.f ? v / n : 1.f; };
+        row.wBtagHeavyUp = ratio(bw.nom, bw.hUp);
+        row.wBtagHeavyDown = ratio(bw.nom, bw.hDown);
+        row.wBtagLightUp = ratio(bw.nom, bw.lUp);
+        row.wBtagLightDown = ratio(bw.nom, bw.lDown);
+        const float nPU = myCorr->GetPUWeight(ev.nTrueInt());
+        row.wPUUp = ratio(nPU, myCorr->GetPUWeight(ev.nTrueInt(), MyCorrection::variation::up));
+        row.wPUDown = ratio(nPU, myCorr->GetPUWeight(ev.nTrueInt(), MyCorrection::variation::down));
+    }
     void ValidateWTauDesign();
     void BookWTauDesign();
     void RunWTauDesign();
@@ -77,6 +101,11 @@ private:
         float met = 0.f, metPhi = 0.f, mT = 0.f;   // PUPPI MET
         int nJet = 0, nBJet = 0;
         float jet1Pt = 0.f;
+        // fixed-WP b-tag event weight (BTV method 1a, ParT Medium, selected jets; not in `weight`, 1 on data) and,
+        // with --userflags Syst, varied / nominal ratios of the b-tag (heavy, light) and pileup weights
+        float btagWeight = 1.f;
+        float wBtagHeavyUp = 1.f, wBtagHeavyDown = 1.f, wBtagLightUp = 1.f, wBtagLightDown = 1.f;
+        float wPUUp = 1.f, wPUDown = 1.f;
         // trigger decisions
         bool trgTau180 = false;          // HLT_LooseDeepTauPFTauHPS180_L2NN_eta2p1
         bool trgTau180Match = false;     // ... and the tau_h matched to a tau trigger object (dR < 0.5)

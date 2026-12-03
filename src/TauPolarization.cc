@@ -876,13 +876,41 @@ void TauPolarization::RunMuTau(MuTauMode mode) {
 }
 
 // ZMuMu DY callibration
+void TauPolarization::AddBTagJet(BTagWeights &bw, float eta, float pt, int flav, bool tagged) const {
+    using var = MyCorrection::variation;
+    const auto tagger = JetTagging::JetFlavTagger::ParT;
+    const auto wp = JetTagging::JetFlavTaggerWP::Medium;
+    const float eff = tagged ? 1.f : myCorr->GetBTaggingEff(eta, pt, flav, tagger, wp);
+    const auto factor = [&](float sf) {
+        if (tagged)
+            return sf;
+        return (eff > 0.f && eff < 1.f) ? (1.f - sf * eff) / (1.f - eff) : 1.f;
+    };
+    const float sf = myCorr->GetBTaggingSF(eta, pt, flav, tagger, wp);
+    bw.nom *= factor(sf);
+    if (!doSyst_)
+        return;
+    const bool heavy = flav == 4 || flav == 5;
+    const float sfUp = myCorr->GetBTaggingSF(eta, pt, flav, tagger, wp, var::up);
+    const float sfDown = myCorr->GetBTaggingSF(eta, pt, flav, tagger, wp, var::down);
+    bw.hUp *= factor(heavy ? sfUp : sf);
+    bw.hDown *= factor(heavy ? sfDown : sf);
+    bw.lUp *= factor(heavy ? sf : sfUp);
+    bw.lDown *= factor(heavy ? sf : sfDown);
+}
+
 void TauPolarization::BookWMuNu() {
     wMuNu_ = Output().Book("WMuNuEvents");
     WMuNuRow &r = wmRow_;
     wMuNu_.Field("weight", r.weight).Field("muPt", r.muPt).Field("muEta", r.muEta).Field("muPhi", r.muPhi)
         .Field("muCharge", r.muCharge).Field("met", r.met).Field("metPhi", r.metPhi).Field("mT", r.mT)
         .Field("wPt", r.wPt).Field("dphi", r.dphi).Field("nJet", r.nJet).Field("nBJet", r.nBJet)
-        .Field("jet1Pt", r.jet1Pt).Field("nTauMedium", r.nTauMedium).Field("genWPt", r.genWPt);
+        .Field("jet1Pt", r.jet1Pt).Field("nTauMedium", r.nTauMedium).Field("genWPt", r.genWPt)
+        .Field("btagWeight", r.btagWeight);
+    if (doSyst_)
+        wMuNu_.Field("wBtagHeavyUp", r.wBtagHeavyUp).Field("wBtagHeavyDown", r.wBtagHeavyDown)
+            .Field("wBtagLightUp", r.wBtagLightUp).Field("wBtagLightDown", r.wBtagLightDown)
+            .Field("wPUUp", r.wPUUp).Field("wPUDown", r.wPUDown);
 }
 
 // W -> mu nu CR  to calibrate the normalization of the W prediction
@@ -948,6 +976,7 @@ void TauPolarization::RunWMuNu() {
     row.mT = TransverseMass(muon.P4(), met);
     row.wPt = wPt;
     row.dphi = std::fabs(std::remainder(static_cast<double>(muon.Phi() - met.Phi()), 2.0 * M_PI));
+    BTagWeights bw;
     const float bWP = myCorr->GetBTaggingWP(JetTagging::JetFlavTagger::ParT, JetTagging::JetFlavTaggerWP::Medium);
     for (std::size_t i = 0; i < jets.size(); ++i) {
         const auto j = jets[i];
@@ -957,9 +986,13 @@ void TauPolarization::RunWMuNu() {
             continue;
         ++row.nJet;
         row.jet1Pt = std::max(row.jet1Pt, static_cast<float>(j.Pt()));
-        if (j.GetTaggerResult(JetTagging::JetFlavTagger::ParT, JetTagging::JetFlavTaggerScoreType::B) > bWP)
+        const bool tagged = j.GetTaggerResult(JetTagging::JetFlavTagger::ParT, JetTagging::JetFlavTaggerScoreType::B) > bWP;
+        if (tagged)
             ++row.nBJet;
+        if (!IsDATA)
+            AddBTagJet(bw, j.Eta(), j.Pt(), static_cast<int>(j.HadronFlavour()), tagged);
     }
+    FillBTagPU(row, bw, ev);
     const TauViewCollection taus = GetAllTauViews();
     const TauView::TauID tauVeto{TauWP::MEDIUM, TauWP::VVLOOSE, TauWPvsMu::VLOOSE, true, 0.2f, true};
     for (std::size_t i = 0; i < taus.size(); ++i) {
@@ -1160,9 +1193,13 @@ void TauPolarization::BookWTauDesign() {
         .Field("genWPt", r.genWPt)
         .Field("laneNJet", r.laneNJet).Field("laneNBJet", r.laneNBJet)
         .Field("laneMet", r.laneMet).Field("laneMetPhi", r.laneMetPhi)
-        .Field("genValid", r.genValid).Field("genOmega", r.genOmega);
+        .Field("genValid", r.genValid).Field("genOmega", r.genOmega)
+        .Field("btagWeight", r.btagWeight);
     if (doSyst_)
-        wTau_.Field("wMuRUp", r.wMuRUp).Field("wMuRDown", r.wMuRDown).Field("wMuFUp", r.wMuFUp)
+        wTau_.Field("wBtagHeavyUp", r.wBtagHeavyUp).Field("wBtagHeavyDown", r.wBtagHeavyDown)
+            .Field("wBtagLightUp", r.wBtagLightUp).Field("wBtagLightDown", r.wBtagLightDown)
+            .Field("wPUUp", r.wPUUp).Field("wPUDown", r.wPUDown)
+            .Field("wMuRUp", r.wMuRUp).Field("wMuRDown", r.wMuRDown).Field("wMuFUp", r.wMuFUp)
             .Field("wMuFDown", r.wMuFDown).Field("wMuRFUp", r.wMuRFUp).Field("wMuRFDown", r.wMuRFDown)
             .Field("wISRUp", r.wISRUp).Field("wISRDown", r.wISRDown).Field("wFSRUp", r.wFSRUp)
             .Field("wFSRDown", r.wFSRDown).Field("wPdf", r.wPdf);
@@ -1264,6 +1301,7 @@ void TauPolarization::RunWTauDesign() {
     row.metPhi = met.Phi();
     row.mT = TransverseMass(tau.P4(), met);
 
+    BTagWeights bw;
     const float bWP = myCorr->GetBTaggingWP(JetTagging::JetFlavTagger::ParT, JetTagging::JetFlavTaggerWP::Medium);
     for (std::size_t i = 0; i < jets.size(); ++i) {
         const auto j = jets[i];
@@ -1273,9 +1311,13 @@ void TauPolarization::RunWTauDesign() {
             continue;
         ++row.nJet;
         row.jet1Pt = std::max(row.jet1Pt, static_cast<float>(j.Pt()));
-        if (j.GetTaggerResult(JetTagging::JetFlavTagger::ParT, JetTagging::JetFlavTaggerScoreType::B) > bWP)
+        const bool tagged = j.GetTaggerResult(JetTagging::JetFlavTagger::ParT, JetTagging::JetFlavTaggerScoreType::B) > bWP;
+        if (tagged)
             ++row.nBJet;
+        if (!IsDATA)
+            AddBTagJet(bw, j.Eta(), j.Pt(), static_cast<int>(j.HadronFlavour()), tagged);
     }
+    FillBTagPU(row, bw, ev);
 
     // jet energy lanes: JES regrouped sources (up, down) then JER (up, down)
     if (!IsDATA) {
